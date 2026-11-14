@@ -211,6 +211,9 @@
   .tx-ref{font-size:10px;color:var(--muted);font-family:ui-monospace,monospace;margin-top:2px}
   .tx-meta{font-size:10.5px;color:var(--muted);margin-top:3px}
   .tx-notes{font-size:11.5px;color:var(--muted);margin-top:4px;word-break:break-word}
+  .tx-private{font-size:11px;margin-top:5px;padding:5px 8px;border-radius:7px;background:rgba(139,92,246,.12);border:1px solid rgba(139,92,246,.32);color:#c4b5fd;word-break:break-word;line-height:1.5;display:flex;gap:6px;align-items:flex-start}
+  .tx-private .lk{flex-shrink:0;font-size:10px;opacity:.9;line-height:1.6}
+  body.light .tx-private{color:#6d28d9;background:rgba(139,92,246,.08);border-color:rgba(139,92,246,.28)}
   .tx-amount{font-weight:700;font-size:13px;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
   .tx-amount.job{color:#facc15}
   .tx-amount.payment{color:#4ade80}
@@ -951,6 +954,11 @@
       <div class="field"><label>Job Description *</label><input id="jDesc" required placeholder="Display replacement" /></div>
       <div class="field"><label>Price (Rs) *</label><input id="jPrice" type="number" min="0" step="0.01" required placeholder="0.00" /></div>
       <div class="field"><label>Notes</label><textarea id="jNotes" rows="2" placeholder="Additional info..."></textarea></div>
+      <div class="field">
+        <label>🔒 Special Note <span style="color:var(--muted);font-weight:400">(private — not on bills)</span></label>
+        <textarea id="jPrivateNotes" rows="2" placeholder="Only you can see this..."></textarea>
+        <div class="field-hint">Visible only to you. This never appears on bills, PDFs, or shared messages.</div>
+      </div>
       <div style="font-size:11px;color:var(--muted);text-align:center;margin-top:6px">Date & time will be recorded automatically</div>
       <div class="modal-actions">
         <div class="spacer"></div>
@@ -1067,6 +1075,10 @@
       </div>
       <div class="field"><label>Time</label><input id="txTime" type="time" /></div>
       <div class="field"><label>Notes</label><textarea id="txNotes" rows="2"></textarea></div>
+      <div class="field hidden" id="txPrivateField">
+        <label>🔒 Special Note <span style="color:var(--muted);font-weight:400">(private — not on bills)</span></label>
+        <textarea id="txPrivateNotes" rows="2" placeholder="Only you can see this..."></textarea>
+      </div>
       <div class="modal-actions">
         <button type="button" class="btn-danger" id="deleteTxBtn">Delete</button>
         <div class="spacer"></div>
@@ -2457,6 +2469,7 @@ function txCardHTML(t, showShop){
   const shopName = shop ? shop.name : 'Deleted Shop';
   const isJob = t.type === 'job';
   const title = isJob ? (t.description || 'Job') : (t.method || 'Payment');
+  const priv = (t.privateNotes || '').trim();
   return `<div class="tx" data-tx-id="${t.id}" ${showShop?`data-shop-open="${t.shopId}"`:''}>
     <div class="tx-icon ${isJob?'job':'payment'}">${isJob?'J':'P'}</div>
     <div class="tx-main">
@@ -2464,6 +2477,7 @@ function txCardHTML(t, showShop){
       ${!showShop?`<div class="tx-title">${esc(title)}</div><div class="tx-ref">${esc(t.refNo)}</div>`:''}
       <div class="tx-meta">${formatDate(t.date)}${t.time?' • '+t.time:''}${!isJob && t.method?' • '+esc(t.method):''}</div>
       ${t.notes?`<div class="tx-notes">${esc(t.notes)}</div>`:''}
+      ${priv?`<div class="tx-private"><span class="lk">🔒</span><span>${esc(priv)}</span></div>`:''}
     </div>
     <div class="tx-amount ${isJob?'job':'payment'}">${isJob?'+':'-'}Rs ${fmt(t.amount)}</div>
   </div>`;
@@ -2634,7 +2648,7 @@ function renderShopTx(){
   const items = all.filter(t => {
     if (state.txFilter !== 'all' && t.type !== state.txFilter) return false;
     if (q) {
-      const hay = `${t.refNo} ${t.description||''} ${t.notes||''} ${t.amount} ${t.method||''}`.toLowerCase();
+      const hay = `${t.refNo} ${t.description||''} ${t.notes||''} ${t.privateNotes||''} ${t.amount} ${t.method||''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -2875,6 +2889,7 @@ $('jobForm').addEventListener('submit', async (e) => {
     description: $('jDesc').value.trim(),
     amount: Number($('jPrice').value) || 0,
     notes: $('jNotes').value.trim(),
+    privateNotes: $('jPrivateNotes').value.trim(),
     createdAt: Date.now()
   };
   const btn = $('saveJobBtn');
@@ -3131,12 +3146,14 @@ function openTxModal(txId){
   $('txShop').value = t.shopId || '';
   $('txDescField').classList.toggle('hidden', !isJob);
   $('txMethodField').classList.toggle('hidden', isJob);
+  $('txPrivateField').classList.toggle('hidden', !isJob);
   if (isJob) { $('txDesc').value = t.description || ''; $('txDesc').required = true; }
   else { $('txDesc').required = false; $('txMethod').value = t.method || 'Cash'; }
   $('txAmount').value = (t.amount ?? '');
   $('txDate').value = t.date || todayStr();
   $('txTime').value = t.time || nowTime();
   $('txNotes').value = t.notes || '';
+  $('txPrivateNotes').value = isJob ? (t.privateNotes || '') : '';
   openModal('modalTx');
   setTimeout(() => (isJob ? $('txDesc') : $('txAmount')).focus(), 120);
 }
@@ -3157,8 +3174,12 @@ $('txForm').addEventListener('submit', async (e) => {
       notes: $('txNotes').value.trim(),
       updatedAt: Date.now()
     };
-    if (type === 'job') data.description = $('txDesc').value.trim();
-    else data.method = $('txMethod').value;
+    if (type === 'job') {
+      data.description = $('txDesc').value.trim();
+      data.privateNotes = $('txPrivateNotes').value.trim();
+    } else {
+      data.method = $('txMethod').value;
+    }
     await updateDoc(doc(db, 'users', state.user.uid, 'transactions', id), data);
     toast('Transaction updated');
     closeModal('modalTx');
@@ -3185,7 +3206,7 @@ $('detailTx').addEventListener('click', e => {
 
 $('themeBtn').addEventListener('click', toggleTheme);
 
-console.log('Shop Ledger v6.2 — PDF render fix applied');
+console.log('Shop Ledger v6.3 — private notes added');
 </script>
 </body>
 </html>
