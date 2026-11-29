@@ -317,6 +317,13 @@
   @media (max-width:480px){.invoice-bottom .invoice-total{flex:1 1 100%;align-items:flex-start;text-align:left}}
   .invoice-footer{margin-top:24px;padding-top:14px;border-top:1px solid #e5e7eb;text-align:center;font-size:10.5px;color:#6b7280;line-height:1.6}
   .invoice-footer strong{color:#1a1f29;font-weight:600}
+  /* offscreen fixed-width render used for PDF (same output on phone & PC) */
+  .pdf-stage{position:fixed;left:-10000px;top:0;width:794px;background:#fff;z-index:-1}
+  .pdf-stage .invoice-wrapper{border-radius:0;box-shadow:none;width:794px}
+  .pdf-stage .invoice-doc{padding:40px;font-size:13px}
+  .pdf-stage .invoice-title{font-size:22px}
+  .pdf-stage .invoice-parties{grid-template-columns:1fr 1fr;gap:20px}
+  .pdf-stage .invoice-bottom .invoice-total{flex:0 0 36%;flex-direction:column;align-items:flex-end;text-align:right}
   .invoice-empty{background:var(--glass-bg-2);color:var(--muted);border:1px dashed var(--glass-border);border-radius:14px;padding:60px 20px;text-align:center;font-size:13px}
   .profile-card{display:flex;flex-direction:column;align-items:center;padding:20px 14px;gap:10px;text-align:center;background:linear-gradient(135deg,rgba(34,197,94,.14),rgba(22,163,74,.04)),var(--glass-bg);border:1px solid rgba(34,197,94,.28);border-radius:var(--radius-lg);margin-bottom:14px}
   .profile-logo{width:80px;height:80px;border-radius:20px;overflow:hidden;display:grid;place-items:center;font-size:36px;background:var(--accent);border:2px solid rgba(255,255,255,.12);position:relative;box-shadow:0 8px 24px rgba(34,197,94,.35)}
@@ -929,6 +936,10 @@
       <div class="field-hint" style="padding:10px;background:var(--glass-bg-2);border:1px solid var(--glass-border);border-radius:10px;margin-bottom:14px">Due Days is the number of days after a job is added that a reminder appears.</div>
       <div class="field"><label>Address</label><input id="sAddress" placeholder="Street, City" /></div>
       <div class="field"><label>Notes</label><textarea id="sNotes" rows="2" placeholder="Additional info…"></textarea></div>
+      <label style="display:flex;align-items:flex-start;gap:10px;font-size:13px;margin-bottom:14px;cursor:pointer">
+        <input type="checkbox" id="sExcludeTotal" style="width:18px;height:18px;margin-top:1px;flex-shrink:0" />
+        <span>Don't add to main Total Outstanding<span class="field-hint" style="display:block;margin-top:2px">This shop's balance will not be counted in the dashboard Total Outstanding.</span></span>
+      </label>
       <div class="modal-actions">
         <button type="button" class="btn-danger hidden" id="deleteShopBtn">Delete</button>
         <div class="spacer"></div>
@@ -1898,7 +1909,9 @@ function computeOutstanding(range){
   else if (range === '1y'){ const d=new Date(now); d.setFullYear(d.getFullYear()-1); cutoff = localDateStr(d); }
   else if (range === '5y'){ const d=new Date(now); d.setFullYear(d.getFullYear()-5); cutoff = localDateStr(d); }
   let total = 0; const byShop = {};
+  const excluded = new Set(state.shops.filter(sh => sh.excludeFromTotal).map(sh => sh.id));
   for (const t of state.txs){
+    if (excluded.has(t.shopId)) continue;
     if (cutoff && (t.date || '') < cutoff) continue;
     const amt = (Number(t.amount) || 0) * (t.type === 'job' ? 1 : -1);
     total += amt;
@@ -2809,6 +2822,7 @@ function openShopModal(id){
   $('sDueDays').value = s?.dueDays ?? '';
   $('sAddress').value = s?.address || '';
   $('sNotes').value = s?.notes || '';
+  $('sExcludeTotal').checked = !!s?.excludeFromTotal;
   $('deleteShopBtn').classList.toggle('hidden', !s);
   openModal('modalShop');
 }
@@ -2821,6 +2835,7 @@ $('shopForm').addEventListener('submit', async (e) => {
     dueDays: Number($('sDueDays').value) || 0,
     address: $('sAddress').value.trim(),
     notes: $('sNotes').value.trim(),
+    excludeFromTotal: $('sExcludeTotal').checked,
     updatedAt: Date.now()
   };
   const btn = $('saveShopBtn'); btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>Saving…';
@@ -3124,7 +3139,7 @@ function buildSummaryBillHTML(d){
   const { shop, profile: p, lastPayment, oldOutstanding, newJobs, currentOutstanding } = d;
   const businessName = p.businessName || 'Shop Ledger';
   let html = '<div class="invoice-wrapper"><div class="invoice-doc">';
-  html += `<div class="invoice-header"><div><div class="invoice-title">Statement of Account</div><div class="invoice-subtitle">Account summary</div></div><div class="invoice-meta"><div>Date: <strong>${formatDateLong(todayStr())}</strong></div></div></div>`;
+  html += `<div class="invoice-header"><div><div class="invoice-title">Statement of Account</div><div class="invoice-subtitle">Account summary</div></div><div class="invoice-meta"><div>Invoice No: <strong>${esc(peekInvoiceNo())}</strong></div><div>Date: <strong>${formatDateLong(todayStr())}</strong></div></div></div>`;
   html += `<div class="invoice-parties">
     <div class="party-block"><div class="party-label">From</div><div class="party-name">${esc(businessName)}</div>
       ${p.owner ? `<div class="party-line">${esc(p.owner)}</div>` : ''}
@@ -3167,7 +3182,7 @@ function buildDetailedBillHTML(d){
   const { shop, profile: p, from, to, txs, totalJobs, totalPay, balance } = d;
   const businessName = p.businessName || 'Shop Ledger';
   let html = '<div class="invoice-wrapper"><div class="invoice-doc">';
-  html += `<div class="invoice-header"><div><div class="invoice-title">Bill of Particulars</div><div class="invoice-subtitle">Detailed statement</div></div><div class="invoice-meta"><div>Date: <strong>${formatDateLong(todayStr())}</strong></div>${from || to ? `<div>Period: ${from ? formatDate(from) : 'Beginning'} – ${to ? formatDate(to) : 'Today'}</div>` : ''}</div></div>`;
+  html += `<div class="invoice-header"><div><div class="invoice-title">Bill of Particulars</div><div class="invoice-subtitle">Detailed statement</div></div><div class="invoice-meta"><div>Invoice No: <strong>${esc(peekInvoiceNo())}</strong></div><div>Date: <strong>${formatDateLong(todayStr())}</strong></div>${from || to ? `<div>Period: ${from ? formatDate(from) : 'Beginning'} – ${to ? formatDate(to) : 'Today'}</div>` : ''}</div></div>`;
   html += `<div class="invoice-parties">
     <div class="party-block"><div class="party-label">From</div><div class="party-name">${esc(businessName)}</div>
       ${p.owner ? `<div class="party-line">${esc(p.owner)}</div>` : ''}
@@ -3298,25 +3313,93 @@ $('whatsappBillBtn').addEventListener('click', () => {
   const url = 'https://wa.me/' + (phone ? phone.replace(/^0/, '94') : '') + '?text=' + encodeURIComponent(txt);
   window.open(url, '_blank');
 });
-$('shareBtn').addEventListener('click', async () => {
-  const txt = buildBillText();
-  if (!txt){ toast('Select a shop first'); return; }
-  if (navigator.share){ try { await navigator.share({ title: 'Statement', text: txt }); } catch(e){} }
-  else { try { await navigator.clipboard.writeText(txt); toast('Copied!'); } catch(e){ toast('Failed'); } }
-});
-$('downloadPdfBtn').addEventListener('click', () => {
-  if (!state.billShopId){ toast('Select a shop first'); return; }
-  const el = $('billPreview').querySelector('.invoice-wrapper');
-  if (!el){ toast('No bill'); return; }
+/* ============ Invoice number + fixed-layout PDF ============ */
+function fmtInvNo(n){ return 'INV-' + String(n).padStart(4, '0'); }
+function peekInvoiceNo(){ return fmtInvNo(((state.profile && Number(state.profile.invoiceCounter)) || 0) + 1); }
+async function commitInvoiceNo(){
+  try {
+    const n = ((state.profile && Number(state.profile.invoiceCounter)) || 0) + 1;
+    await setDoc(doc(db, 'users', state.user.uid, 'profile', 'main'), { invoiceCounter: n }, { merge: true });
+    state.profile = { ...state.profile, invoiceCounter: n };
+    updateBillPreview();
+  } catch(e){}
+}
+function billFileName(){
   const shop = getShop(state.billShopId);
-  const filename = 'bill-' + (shop?.name || 'shop').replace(/\s+/g,'-') + '-' + todayStr() + '.pdf';
-  toast('Generating PDF…');
-  html2pdf().set({
-    margin: 0, filename,
+  const nm = (shop?.name || 'shop').replace(/[\\\/:*?"<>|]+/g, '').trim().replace(/\s+/g, '-') || 'shop';
+  return peekInvoiceNo() + '_' + nm + '_' + todayStr() + '.pdf';
+}
+function currentBillHTML(){
+  if (!state.billShopId) return '';
+  if (state.billMode === 'summary'){ const d = getSummaryBillData(state.billShopId); return d ? buildSummaryBillHTML(d) : ''; }
+  const d = getDetailedBillData(state.billShopId, state.billFrom, state.billTo);
+  return d ? buildDetailedBillHTML(d) : '';
+}
+function pdfOpts(){
+  return {
+    margin: 0,
     image: { type: 'jpeg', quality: 0.98 },
-    html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff' },
-    jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
-  }).from(el).save().then(() => toast('Downloaded')).catch(err => toast('PDF failed'));
+    html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff', windowWidth: 794, scrollX: 0, scrollY: 0 },
+    jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+    pagebreak: { mode: ['css', 'legacy'], avoid: ['tr', '.invoice-bottom', '.invoice-footer'] }
+  };
+}
+async function withPdfStage(fn){
+  const html = currentBillHTML();
+  if (!html) throw new Error('no bill');
+  const stage = document.createElement('div');
+  stage.className = 'pdf-stage';
+  stage.innerHTML = html;
+  document.body.appendChild(stage);
+  try { return await fn(stage.querySelector('.invoice-wrapper')); }
+  finally { stage.remove(); }
+}
+let pdfCache = null;
+async function getBillPdfBlob(){
+  const key = currentBillHTML();
+  if (pdfCache && pdfCache.key === key) return pdfCache.blob;
+  const blob = await withPdfStage(el => html2pdf().set(pdfOpts()).from(el).outputPdf('blob'));
+  pdfCache = { key, blob };
+  return blob;
+}
+function billWaUrl(shop, text){
+  const phone = (shop?.phone || '').replace(/\D/g, '');
+  return 'https://wa.me/' + (phone ? phone.replace(/^0/, '94') : '') + '?text=' + encodeURIComponent(text);
+}
+$('shareBtn').addEventListener('click', async () => {
+  if (!state.billShopId){ toast('Select a shop first'); return; }
+  const shop = getShop(state.billShopId);
+  let blob;
+  try { toast('Preparing PDF…'); blob = await getBillPdfBlob(); }
+  catch(e){ toast('PDF failed'); return; }
+  const invNo = peekInvoiceNo();
+  const fname = billFileName();
+  const msg = 'Invoice ' + invNo + ' — ' + (state.profile?.businessName || 'Shop Ledger');
+  const file = new File([blob], fname, { type: 'application/pdf' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })){
+    toast('Send to ' + (shop?.name || 'shop') + (shop?.phone ? ' · ' + shop.phone : ''));
+    try { await navigator.share({ files: [file], title: invNo, text: msg }); commitInvoiceNo(); }
+    catch(e){ if (!e || e.name !== 'AbortError') toast('Tap Share once more'); }
+    return;
+  }
+  // Fallback (PC / browsers without file sharing): save the PDF and open that shop's WhatsApp chat
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = fname;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  const w = window.open(billWaUrl(shop, msg + '\n(PDF attached)'), '_blank');
+  toast(w ? 'PDF saved — attach it in WhatsApp' : 'PDF saved');
+  commitInvoiceNo();
+});
+$('downloadPdfBtn').addEventListener('click', async () => {
+  if (!state.billShopId){ toast('Select a shop first'); return; }
+  toast('Generating PDF…');
+  try {
+    const filename = billFileName();
+    await withPdfStage(el => html2pdf().set({ ...pdfOpts(), filename }).from(el).save());
+    toast('Downloaded');
+    commitInvoiceNo();
+  } catch(err){ toast('PDF failed'); }
 });
 
 /* ============ Export / clear ============ */
